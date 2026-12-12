@@ -1,0 +1,24 @@
+services:
+  relay:
+    command:
+      - --container
+      - --managed-backend
+      - --backend
+      - http://llama:8080
+      - --context
+      - "${RELAY_CONTEXT:-8192}"
+    depends_on:
+      llama:
+        condition: service_started
+        restart: true
+  llama:
+    image: "${RELAY_LLAMA_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}"
+    command: ["--host", "0.0.0.0", "--port", "8080", "--model", "/models/model.gguf", "--ctx-size", "${RELAY_CONTEXT:-8192}", "--parallel", "1"]
+    volumes:
+      - type: bind
+        source: "${RELAY_MODEL_FILE:?Set RELAY_MODEL_FILE to an absolute GGUF file path}"
+        target: /models/model.gguf
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped

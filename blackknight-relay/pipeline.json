@@ -1,0 +1,30 @@
+{
+  "format": "bkc-pipeline-v1",
+  "id": "blackknight-relay",
+  "name": "BlackKnight Relay",
+  "status": "candidate",
+  "workflow": "blackknight-relay",
+  "resource_class": "standard",
+  "owner": "BlackKnightController",
+  "repo": "BlackKnightController",
+  "summary": "Install the local AI gateway and optionally deploy a managed llama.cpp server from a host-local GGUF.",
+  "tags": ["module", "local-ai", "zed", "docker-compose"],
+  "inputs": {
+    "target_host": {"required": true},
+    "target_user": {"required": true},
+    "install_mode": {"required": false, "default": "external"},
+    "backend_url": {"required": false},
+    "model_file": {"required": false},
+    "context": {"required": false, "default": 8192},
+    "port": {"required": false, "default": 18180}
+  },
+  "stages": [
+    {
+      "id": "install-and-verify-relay",
+      "action": "relay.compose.install",
+      "transport": "bkc-ssh+docker-compose",
+      "risk": "medium",
+      "timeout_seconds": 1800
+    }
+  ]
+}
