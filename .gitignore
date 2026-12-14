@@ -1,0 +1,14 @@
+# Large media / installer artifacts (never commit)
+*.iso
+*.iso.gz
+*.img
+*.img.xz
+*.AppImage
+*.gguf
+
+# Local env & Python caches
+.env
+__pycache__/
+*.py[cod]
+.venv/
+venv/

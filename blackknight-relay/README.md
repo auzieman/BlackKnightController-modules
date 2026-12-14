@@ -1,83 +1,89 @@
 # BlackKnight Relay
 
-Run local coding chat in stock Zed. Relay fits oversized conversations into a
-llama.cpp model's context by summarizing transcript chunks and reserving room
-for a streamed reply. Short prompts go straight through after a token count.
+Run local coding chat in stock **Zed** (or any OpenAI Chat Completions client) against a local `llama.cpp` server without blowing past the model's context window.
+
+Relay counts exact prompt tokens via `llama.cpp`'s `/apply-template` and `/tokenize` endpoints:
+- **Fits in budget:** forwards the request straight through and streams the reply untouched.
+- **Exceeds budget:** runs a deterministic **LangGraph** chunking pass (`router.py`) that preserves the active user turn and tool-call IDs, ranks and trims oversized tool schema sets, summarizes older conversation slices into a compact carry-forward evidence record, and reserves room for the streamed completion.
+
+## How `router.py` Fits Oversized Prompts
+
+1. **Exact token budgeting:** Calls `llama-server`'s `/apply-template` + `/tokenize` rather than guessing character ratios.
+2. **Smart tool trimming:** When tool schemas alone blow the budget, ranks tools by `tool_choice`, relevance to the current user prompt, and core read-only file-discovery helpers (`read_file`, `grep`, `find_path`, `list_directory`).
+3. **Chunked carry-forward memory:** Uses a LangGraph `StateGraph` loop (`chunk_graph`) with binary-shrinking chunk windows to compress older turns (and oversized tool outputs while keeping `tool_call_id` / arguments intact) into a concise evidence record (`enable_thinking: false` during summarization).
+4. **Native `llama.cpp` metadata pass-through:** Serves `/v1/models`, `/props`, and `/v1/chat/completions` so stock Zed's built-in `llama.cpp` provider auto-discovers the model with no API key or keyring required.
 
 ## Install with Docker Compose
 
-Run these commands from this directory on a host with Docker Compose v2.
-Choose either an existing llama.cpp server or the bundled CPU inference server.
+Run from this directory on a host with Docker Compose v2. Choose either an existing `llama.cpp` server or the bundled CPU inference server.
 
-**Use an existing llama.cpp server**
+**Use an existing `llama.cpp` server:**
 
 ```sh
-RELAY_BACKEND=http://192.168.1.15:8088 sh install.sh external
+RELAY_BACKEND=http://192.168.1.50:8088 RELAY_CONTEXT=16384 sh install.sh external
 ```
 
-Use a private IP reachable from the container and set `RELAY_CONTEXT` to the
-server's effective context size per slot. The backend needs the llama.cpp
-`/apply-template`, `/tokenize`, and Chat Completions endpoints. A host's
-loopback address is separate from the Relay container's loopback address.
+Use a private LAN IP reachable from the container and set `RELAY_CONTEXT` to your `llama-server`'s effective context size **per slot** (for example, `16384` when running `llama-server -c 32768 -np 2`). The backend needs `llama.cpp`'s `/apply-template`, `/tokenize`, `/props`, and `/v1/chat/completions` endpoints.
 
-**Run both services**
+**Run both Relay and a bundled `llama.cpp` server:**
 
 ```sh
 RELAY_MODEL_FILE=/absolute/path/to/model.gguf sh install.sh managed
 ```
 
-Supply a GGUF already on the Docker host. Compose mounts it read-only. For a
-repeatable install, set `RELAY_LLAMA_IMAGE` to a known llama.cpp image digest.
-The initial build and image pulls require network access.
+Supply a GGUF already on the Docker host (mounted read-only). For a repeatable install, pin `RELAY_LLAMA_IMAGE` to a known `llama.cpp` image digest.
 
-Either command starts one Compose project, checks a real model completion,
-then prints the address and Zed provider snippet. Set `RELAY_PORT` if port
-18180 is occupied. You can keep your settings in a local `.env` based on
-`relay.env.example`. Use the same mode and settings for `sh install.sh MODE check`
-or `sh install.sh MODE down`. Render without starting services with
-`sh install.sh MODE config`.
+Settings can be kept in a local `.env` based on `relay.env.example`. Use `sh install.sh MODE check`, `down`, or `config` to test, stop, or render the Compose stack.
 
-Relay publishes to host loopback. The managed llama.cpp service stays on the
-Compose network. For a remote Docker host, forward the Relay port with SSH
-before configuring your editor. Keep the unauthenticated API on loopback.
-The shell installer can also run as a single Ansible command on a Docker host
-after copying this directory.
+### Loopback vs. Trusted LAN Binding
 
-## Install with BKC
+By default, Relay binds to **`127.0.0.1:18180`** (`RELAY_BIND=127.0.0.1`). For remote machines, either forward port `18180` over SSH or, on a trusted private LAN (for example, serving a laptop or Linux workstation on your home network), set `RELAY_BIND=0.0.0.0` in `.env`. Never expose the unauthenticated Relay API to the public Internet.
 
-From an environment configured for the BKC controller and worker:
+## Connect Zed (Native `llama.cpp` Provider)
+
+Add the `llama.cpp` provider block to Zed's `settings.json` (no API key needed):
+
+```json
+{
+  "language_models": {
+    "llama.cpp": {
+      "api_url": "http://127.0.0.1:18180",
+      "auto_discover": true,
+      "available_models": [
+        {
+          "name": "r730-agent",
+          "display_name": "BlackKnight Relay",
+          "max_tokens": 16384
+        }
+      ]
+    }
+  }
+}
+```
+
+*(Replace `127.0.0.1` with your LAN host IP if using `RELAY_BIND=0.0.0.0`.)*
+
+Or run directly with Python in a virtual environment:
+
+```sh
+python router.py --backend http://192.168.1.50:8088 --context 16384
+python router.py --zed-settings --context 16384
+python router.py --install-zed ~/.config/zed/settings.json --context 16384
+```
+
+## Install with BlackKnightController (BKC)
 
 ```sh
 bkc-cli trigger-pipeline --pipeline-id blackknight-relay \
   --input target_host=relay-host.example \
   --input target_user=deployer \
-  --input backend_url=http://192.168.1.15:8088
+  --input backend_url=http://192.168.1.50:8088
 ```
 
-For managed mode, replace `backend_url` with `install_mode=managed` and
-`model_file=/absolute/path/to/model.gguf`. The target user needs BKC SSH key
-access and permission to run Docker Compose. BKC uploads the same bundle,
-runs the installer on the target, and records the endpoint, model, and
-deployment directory after a successful completion.
+For managed mode, pass `install_mode=managed` and `model_file=/absolute/path/to/model.gguf`.
 
-## Connect Zed
+## Security & Context Notes
 
-Apply the printed `language_models` snippet to your Zed settings and select
-**BlackKnight Relay** in a built-in Agent thread. If needed, connect the
-llama.cpp provider in Agent Settings. For an OpenAI Chat Completions client,
-use `http://127.0.0.1:18180/v1` and model ID `r730-agent`. The ID stays
-compatible with existing configs.
-
-To run directly with Python, install `requirements.txt` in a virtual
-environment and run `python router.py --backend http://192.168.1.15:8088`.
-That invocation binds to loopback. Pass `--zed-settings` to print the
-provider snippet or `--install-zed PATH` to update an existing Zed JSONC
-configuration after checking that Relay is running.
-
-## Context handling
-
-Relay accepts text Chat Completions. It preserves active tool-call IDs and
-arguments when compacting tool results. Compact summaries can lose detail,
-so keep the original thread and reattach exact source when a task depends on
-it. Full tool use depends on the llama.cpp chat template and model. Relay logs
-counts rather than transcript contents and retains no prompt data on disk.
+- `Backend` enforces plain HTTP private LAN/loopback origins only (no redirects, no proxies, no public internet SSRF targets).
+- Logs token/chunk counts only — retains zero prompt or transcript data on disk.
+- Compacted summaries can lose fine-grained detail across very long threads; reattach exact source files when making precision edits.

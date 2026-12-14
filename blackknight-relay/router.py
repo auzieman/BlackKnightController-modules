@@ -386,7 +386,7 @@ def install_zed(path, port, context, select_default):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--backend", default="http://192.168.1.15:8088")
+    parser.add_argument("--backend", default="http://127.0.0.1:8088")
     parser.add_argument("--context", type=int, default=8192)
     parser.add_argument("--port", type=int, default=18180)
     parser.add_argument("--container", action="store_true", help="Bind to the container network")
