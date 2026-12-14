@@ -6,12 +6,45 @@ Relay counts exact prompt tokens via `llama.cpp`'s `/apply-template` and `/token
 - **Fits in budget:** forwards the request straight through and streams the reply untouched.
 - **Exceeds budget:** runs a deterministic **LangGraph** chunking pass (`router.py`) that preserves the active user turn and tool-call IDs, ranks and trims oversized tool schema sets, summarizes older conversation slices into a compact carry-forward evidence record, and reserves room for the streamed completion.
 
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    Zed["Zed / OpenAI Client (llama.cpp provider)"] -->|"/v1/models, /props, /v1/chat/completions"| Relay["BlackKnight Relay router.py (:18180)"]
+    CLI["CLI Tools (e.g. port-monkey)"] -->|"/v1/chat/completions"| Relay
+    Relay -->|"/apply-template and /tokenize"| Llama["llama-server (:8080, -c 32768 -np 2 = 16K/slot)"]
+    Relay -->|"Chunk summaries and final prompt"| Llama
+    Llama -->|"SSE token stream"| Relay
+    Relay -->|"SSE token stream"| Zed
+```
+
 ## How `router.py` Fits Oversized Prompts
+
+```mermaid
+flowchart TD
+    In["Incoming /v1/chat/completions"] --> Count["Count exact tokens via /apply-template + /tokenize"]
+    Count --> Check{"prompt_tokens <= context - max_tokens - margin?"}
+    Check -- "Yes (fast path)" --> Forward["Forward untouched and stream reply directly"]
+    Check -- "No (oversized)" --> Split["Split into fixed system, older history, and active turn"]
+    Split --> Tools{"Tools push over budget?"}
+    Tools -- "Yes" --> Rank["Rank tools by tool_choice, task overlap, and read helpers (keep up to 4)"]
+    Tools -- "No" --> Active
+    Rank --> Active{"Active user or tool outputs too large?"}
+    Active -- "Yes" --> CompAct["Summarize large outputs via LangGraph chunk loop (preserve tool_call_id)"]
+    Active -- "No" --> Older
+    CompAct --> Older{"Older turns present?"}
+    Older -- "Yes" --> CompOld["LangGraph chunk loop (binary-fit slices into carry-forward record)"]
+    Older -- "No" --> Reverify
+    CompOld --> Reverify["Re-count assembled prompt against slot budget"]
+    Reverify --> Stream["Forward compact prompt and stream reply to client"]
+```
 
 1. **Exact token budgeting:** Calls `llama-server`'s `/apply-template` + `/tokenize` rather than guessing character ratios.
 2. **Smart tool trimming:** When tool schemas alone blow the budget, ranks tools by `tool_choice`, relevance to the current user prompt, and core read-only file-discovery helpers (`read_file`, `grep`, `find_path`, `list_directory`).
 3. **Chunked carry-forward memory:** Uses a LangGraph `StateGraph` loop (`chunk_graph`) with binary-shrinking chunk windows to compress older turns (and oversized tool outputs while keeping `tool_call_id` / arguments intact) into a concise evidence record (`enable_thinking: false` during summarization).
 4. **Native `llama.cpp` metadata pass-through:** Serves `/v1/models`, `/props`, and `/v1/chat/completions` so stock Zed's built-in `llama.cpp` provider auto-discovers the model with no API key or keyring required.
+
+> **Setting up `llama-server`?** See [`docs/llama-cpp-setup.md`](docs/llama-cpp-setup.md) for our `systemd` unit, `-c` vs. `-np` per-slot context math, `--n-gpu-layers auto`, and endpoint smoke checks.
 
 ## Install with Docker Compose
 
