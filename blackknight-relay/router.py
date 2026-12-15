@@ -179,7 +179,7 @@ def fit_request(backend, graph, body, output_tokens):
         return result["summary"]
 
     compact = dict(body, messages=fixed + active)
-    reserve = SUMMARY_TOKENS + PROMPT_MARGIN
+    reserve = SUMMARY_TOKENS + PROMPT_MARGIN if older else 0
     if backend.count(compact) > budget - reserve and compact.get("tools"):
         # Keep complete schemas. Prefer tools requested by name or relevant to the
         # current task, with file discovery tools available for read-only questions.
@@ -201,18 +201,24 @@ def fit_request(backend, graph, body, output_tokens):
                 break
         compact["tools"] = selected
 
-    if fixed and backend.count(compact) > budget - reserve:
-        fixed = [{"role": "system", "content": summarize(fixed)}]
-        compact["messages"] = fixed + active
-
-    if backend.count(compact) > budget - reserve:
-        # Keep tool-call IDs and arguments intact even when results need compression.
-        active = [
-            dict(msg, content=summarize([msg])) if msg["role"] in ("user", "tool") and msg.get("content")
-            else msg
-            for msg in active
-        ]
-        compact["messages"] = fixed + active
+    # Never rewrite instructions, the current request, or tool arguments.
+    # Compress one large result at a time and retain small results verbatim.
+    active = list(active)
+    compact["messages"] = fixed + active
+    sizes = [(len(json.dumps(msg["content"])), i) for i, msg in enumerate(active)
+             if msg["role"] == "tool" and msg.get("content")]
+    for _, i in sorted(sizes, reverse=True):
+        before = backend.count(compact)
+        if before <= budget - reserve:
+            break
+        candidate = active.copy()
+        candidate[i] = dict(active[i], content=summarize([active[i]]))
+        if backend.count(dict(compact, messages=fixed + candidate)) < before:
+            active = candidate
+            compact["messages"] = fixed + active
+    if backend.count(compact) > budget:
+        raise ValueError("Protected instructions and active turn exceed budget. "
+                         "Shorten input or increase per-slot context.")
     if older:
         evidence = {
             "role": "user",
@@ -238,7 +244,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/v1/models":
-            self.send_json(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
+            self.send_json(200, {"object": "list", "data": [{"id": alias, "object": "model"} for alias in self.server.routes]})
         elif urlsplit(self.path).path == "/props":
             try:
                 self.send_json(200, self.server.backend.json("/props"))
@@ -261,8 +267,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("Expected a Chat Completions request with a messages array")
             self.connection.settimeout(None)
             with self.server.slot:
-                body = fit_request(self.server.backend, self.server.graph, body, self.server.output_tokens)
-                with self.server.backend.request("/v1/chat/completions", body) as response:
+                alias = body.get("model", MODEL)
+                routes = self.server.routes
+                if not isinstance(alias, str) or (len(routes) > 1 and alias not in routes):
+                    raise ValueError("Unknown model alias. See /v1/models")
+                backend, graph = routes.get(alias, routes[MODEL])
+                body = fit_request(backend, graph, body, self.server.output_tokens)
+                with backend.request("/v1/chat/completions", body) as response:
                     self.send_response(200)
                     default_type = "text/event-stream" if body.get("stream") else "application/json"
                     self.send_header("Content-Type", response.headers.get("Content-Type", default_type))
@@ -388,6 +399,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--backend", default="http://127.0.0.1:8088")
     parser.add_argument("--context", type=int, default=8192)
+    parser.add_argument("--route", nargs=3, action="append", default=[],
+                        metavar=("ALIAS", "URL", "CONTEXT"),
+                        help="Additional trusted llama.cpp endpoint (repeatable)")
     parser.add_argument("--port", type=int, default=18180)
     parser.add_argument("--container", action="store_true", help="Bind to the container network")
     parser.add_argument("--managed-backend", action="store_true", help="Allow the bundled llama service")
@@ -414,7 +428,14 @@ def main():
     bind = "0.0.0.0" if args.container else "127.0.0.1"
     with ThreadingHTTPServer((bind, args.port), Handler) as server:
         server.backend = backend
-        server.graph = chunk_graph(backend)
+        server.routes = {MODEL: (backend, chunk_graph(backend))}
+        for alias, url, context in args.route:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", alias) or alias in server.routes:
+                parser.error("Invalid or duplicate model alias")
+            if not context.isdecimal() or int(context) <= max(args.output_tokens, SUMMARY_TOKENS) + PROMPT_MARGIN:
+                parser.error("Route context must leave room for input and output")
+            extra = Backend(url, int(context), 180)
+            server.routes[alias] = (extra, chunk_graph(extra))
         server.slot = threading.Lock()
         server.output_tokens = args.output_tokens
         LOG.info("Listening at http://%s:%d", bind, args.port)
