@@ -3,8 +3,37 @@
 Run local coding chat in stock **Zed** (or any OpenAI Chat Completions client) against a local `llama.cpp` server without blowing past the model's context window.
 
 Relay counts exact prompt tokens via `llama.cpp`'s `/apply-template` and `/tokenize` endpoints:
-- **Fits in budget:** forwards the request straight through and streams the reply untouched.
+- **Fits in budget:** normalizes model and generation settings, skips compaction and streams the reply untouched.
 - **Exceeds budget:** runs a deterministic **LangGraph** chunking pass (`router.py`) that preserves the active user turn and tool-call IDs, ranks and trims oversized tool schema sets, summarizes older conversation slices into a compact carry-forward evidence record, and reserves room for the streamed completion.
+
+
+## Experimental model chooser and blind arena
+
+From this directory, use two already running llama.cpp servers. Replace the ports and contexts with your effective per-slot values. Both servers must be reachable at startup. This example uses host Python, so the existing Compose deployment can stay on 18180.
+
+```sh
+python -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m unittest -v
+python router.py --port 18181 --backend http://127.0.0.1:8088 --context 8192 \
+  --route reviewer http://127.0.0.1:8089 16384
+```
+
+In a second terminal in this directory, run
+
+```sh
+curl -s http://127.0.0.1:18181/v1/models
+python arena.py --port 18181 r730-agent reviewer
+```
+
+For ordinary chat, point an OpenAI Chat Completions client at http://127.0.0.1:18181/v1 and set the model field to r730-agent or reviewer. Omission selects r730-agent. Multi-route mode rejects unknown aliases. Single-route mode retains legacy string alias handling. Each route uses the first model advertised by its server. The discovery list shows aliases while completion responses retain backend IDs. The /props endpoint and Zed settings helper still describe the primary route. No editor changes are required for the terminal arena.
+
+Arena sends the same single-line prompt to both configured endpoints sequentially in randomized order. Use a short prompt that fits both windows. Vote A, B, tie or skip to reveal aliases and wall times. Outputs can identify their author. The terminal prints the selection without saving votes, executing tools or changing defaults. Distinct aliases can point to the same model, so check the servers first. The global lock remains in place to limit GPU contention.
+
+Try the [sample rounds and scoring key](.agents/skills/relay-review/prompts.md). See [review workflow](.agents/skills/relay-review/SKILL.md) and [engineering rules](AGENTS.md). Stop the experimental process with Ctrl-C.
+
+Protected system, developer and active user messages remain verbatim. Oversized active tool results are considered largest first. If the assembled request cannot fit, Relay returns HTTP 400.
 
 ## Architecture Overview
 
@@ -24,12 +53,12 @@ flowchart LR
 flowchart TD
     In["Incoming /v1/chat/completions"] --> Count["Count exact tokens via /apply-template + /tokenize"]
     Count --> Check{"prompt_tokens <= context - max_tokens - margin?"}
-    Check -- "Yes (fast path)" --> Forward["Forward untouched and stream reply directly"]
+    Check -- "Yes (fast path)" --> Forward["Forward normalized request and stream reply directly"]
     Check -- "No (oversized)" --> Split["Split into fixed system, older history, and active turn"]
     Split --> Tools{"Tools push over budget?"}
     Tools -- "Yes" --> Rank["Rank tools by tool_choice, task overlap, and read helpers (keep up to 4)"]
     Tools -- "No" --> Active
-    Rank --> Active{"Active user or tool outputs too large?"}
+    Rank --> Active{"Need to shrink active tool results?"}
     Active -- "Yes" --> CompAct["Summarize large outputs via LangGraph chunk loop (preserve tool_call_id)"]
     Active -- "No" --> Older
     CompAct --> Older{"Older turns present?"}
