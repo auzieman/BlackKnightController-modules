@@ -1,0 +1,5 @@
+The following packages have unmet dependencies:
+libelementary1 : Depends: libelementary-data (= 1.28.1-1+taborn1) but 1.28.1-1+spe6 is to be installed
+E: Unable to correct problems, you have held broken packages.
+
+Read-only check in the historical build root: apt-cache policy selected libelementary1 +taborn1 from the ladder and libelementary-data +spe6 from the board overlay. It listed no +taborn1 libelementary-data candidate. Repository-wide publication history and artifact stores were not checked.

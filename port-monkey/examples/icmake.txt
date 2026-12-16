@@ -1,0 +1,5 @@
+Building tmp/usr/libexec/icmake/icm-comp
+g++: fatal error: cannot read spec file '/usr/share/dpkg/pie-link.specs -Wl,-z,relro -Wl,-z,now -Wl,-z,now': No such file or directory
+make[1]: *** [debian/rules:32: override_dh_auto_build] Error 1
+
+PowerPC relink with retained objects reproduced the original failure with one linker argument containing the specs path and three linker flags. With the original IFS restored, GCC received four arguments and linked an ELF32 PowerPC PIE with GNU_RELRO and BIND_NOW. The retained icmake 13.02.00-1 buildscripts/multicomp sets IFS to newline while reading CLASSES and leaves it set for the link. The full package rebuild is a separate check.

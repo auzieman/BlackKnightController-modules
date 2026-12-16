@@ -1,0 +1,1 @@
+Review Debian trixie powerpcspe failures from the native Tabor ladder. Keep exact error text and argument boundaries. In triage, identify the next concrete read-only check. The package acceptance threshold is a successful scratch build with retained package artifacts; a successful solver simulation or component relink is narrower evidence.

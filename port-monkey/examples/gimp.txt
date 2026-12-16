@@ -1,0 +1,7 @@
+(script-fu:37010): scriptfu-WARNING **: 03:34:45.637: Failed to load main initialization file
+qemu: uncaught target signal 4 (Illegal instruction) - core dumped
+/build/work/gimp/tree/obj-powerpc-linux-gnuspe/plug-ins/script-fu/script-fu: fatal error: GIMP crashed
+ninja: build stopped: subcommand failed.
+dh_auto_build: error: cd obj-powerpc-linux-gnuspe && LC_ALL=C.UTF-8 ninja -j8 -v returned exit code 1
+
+The retained excerpt does not identify the instruction, mapped binary or library, or the Ninja target that launched the process. The target signal establishes neither a QEMU defect nor a safe feature to disable.
